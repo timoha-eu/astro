@@ -181,9 +181,10 @@ function formatCoord(value, pos, neg) {
 
 function formatUTCMinutes(mins) {
   if (mins === null) return '—';
-  const local = ((mins + state.offset * 60) % 1440 + 1440) % 1440;
+  const totalMinutes = Math.round(mins + state.offset * 60);
+  const local = ((totalMinutes % 1440) + 1440) % 1440;
   const h = Math.floor(local / 60);
-  const m = Math.round(local % 60) % 60;
+  const m = local % 60;
   return `${pad2(h)}:${pad2(m)}`;
 }
 
