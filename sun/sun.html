@@ -8,12 +8,14 @@
 <style>
   /* Стили, специфичные только для этой страницы */
   .diagram-wrap {
-    display: flex;
-    justify-content: center;
     margin-bottom: 18px;
   }
 
-  #diagram { display: block; }
+  #diagram {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
 
   .field input[type="time"] {
     color-scheme: dark;
@@ -69,7 +71,7 @@
   </div>
 
   <div class="diagram-wrap">
-    <svg id="diagram" width="220" height="220" viewBox="0 0 220 220"></svg>
+    <svg id="diagram" viewBox="0 0 220 220"></svg>
   </div>
 
   <div class="actions">
@@ -202,8 +204,8 @@ function hideStatus() {
    Расчёт (использует общий алгоритм из sun-math.js)
    ========================================================= */
 
-function calculate() {
-  const localMs = Date.UTC(state.Y, state.M - 1, state.D, state.hh, state.mm, 0);
+function sunPositionAt(hh, mm) {
+  const localMs = Date.UTC(state.Y, state.M - 1, state.D, hh, mm, 0);
   const utcMs = localMs - state.offset * 3600000;
   const u = new Date(utcMs);
 
@@ -213,7 +215,19 @@ function calculate() {
   );
   const utcMinutes = u.getUTCHours() * 60 + u.getUTCMinutes() + u.getUTCSeconds() / 60;
 
-  const pos = SunMath.sunPosition(state.lat, state.lon, JD, utcMinutes);
+  return SunMath.sunPosition(state.lat, state.lon, JD, utcMinutes);
+}
+
+function calculate() {
+  const pos = sunPositionAt(state.hh, state.mm);
+
+  const localMs = Date.UTC(state.Y, state.M - 1, state.D, state.hh, state.mm, 0);
+  const utcMs = localMs - state.offset * 3600000;
+  const u = new Date(utcMs);
+  const JD = SunMath.julianDay(
+    u.getUTCFullYear(), u.getUTCMonth() + 1, u.getUTCDate(),
+    u.getUTCHours(), u.getUTCMinutes(), u.getUTCSeconds()
+  );
   const events = SunMath.sunEvents(state.lat, state.lon, JD);
 
   return { pos, events };
@@ -257,14 +271,48 @@ function render() {
    Диаграмма положения Солнца (компас)
    ========================================================= */
 
+function elevAzToXY(elevation, azimuth, cx, cy, R) {
+  const r = R * (1 - Math.max(0, Math.min(90, Math.abs(elevation))) / 90);
+  const angleRad = (azimuth - 90) * Math.PI / 180; // 0°(С) сверху, по часовой
+  return [cx + r * Math.cos(angleRad), cy + r * Math.sin(angleRad)];
+}
+
+function buildSunPath(cx, cy, R) {
+  const STEP_MIN = 6;
+  const points = [];
+  for (let t = 0; t <= 1440; t += STEP_MIN) {
+    const hh = Math.floor((t % 1440) / 60);
+    const mm = t % 60;
+    const p = sunPositionAt(hh, mm);
+    const [x, y] = elevAzToXY(p.elevation, p.azimuth, cx, cy, R);
+    points.push({ x, y, above: p.elevation >= 0 });
+  }
+
+  const segments = [];
+  let currentAbove = points[0].above;
+  let currentPts = [points[0]];
+  for (let i = 1; i < points.length; i++) {
+    currentPts.push(points[i]);
+    if (points[i].above !== currentAbove) {
+      segments.push({ pts: currentPts, above: currentAbove });
+      currentPts = [points[i]];
+      currentAbove = points[i].above;
+    }
+  }
+  segments.push({ pts: currentPts, above: currentAbove });
+
+  return segments.map(seg => {
+    const color = seg.above ? '#fbbf24' : '#94a3b8';
+    const ptsStr = seg.pts.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+    return `<polyline points="${ptsStr}" fill="none" stroke="${color}" stroke-width="1" stroke-dasharray="0.1 4" stroke-linecap="round" opacity="0.85"/>`;
+  }).join('');
+}
+
 function drawDiagram(elevation, azimuth) {
   const svg = $('diagram');
   const cx = 110, cy = 110, R = 90;
   const above = elevation >= 0;
-  const r = R * (1 - Math.max(0, Math.min(90, Math.abs(elevation))) / 90);
-  const angleRad = (azimuth - 90) * Math.PI / 180; // 0°(С) сверху, по часовой
-  const px = cx + r * Math.cos(angleRad);
-  const py = cy + r * Math.sin(angleRad);
+  const [px, py] = elevAzToXY(elevation, azimuth, cx, cy, R);
   const dotColor = above ? '#fbbf24' : '#a78bfa';
 
   const labels = [
@@ -279,11 +327,14 @@ function drawDiagram(elevation, azimuth) {
     rings += `<circle cx="${cx}" cy="${cy}" r="${R * f}" fill="none" stroke="rgba(255,255,255,0.1)" stroke-width="1" stroke-dasharray="4 4"/>`;
   });
 
+  const sunPath = buildSunPath(cx, cy, R);
+
   svg.innerHTML = `
     <circle cx="${cx}" cy="${cy}" r="${R}" fill="rgba(255,255,255,0.03)" stroke="rgba(255,255,255,0.12)" stroke-width="2"/>
     ${rings}
     <line x1="${cx - R}" y1="${cy}" x2="${cx + R}" y2="${cy}" stroke="rgba(255,255,255,0.08)" stroke-width="1"/>
     <line x1="${cx}" y1="${cy - R}" x2="${cx}" y2="${cy + R}" stroke="rgba(255,255,255,0.08)" stroke-width="1"/>
+    ${sunPath}
     ${labels.map(l => `<text x="${l.x}" y="${l.y}" fill="#94a3b8" font-size="13" text-anchor="middle">${l.t}</text>`).join('')}
     <circle cx="${cx}" cy="${cy}" r="3" fill="#f1f5f9"/>
     <line x1="${cx}" y1="${cy}" x2="${px}" y2="${py}" stroke="${dotColor}" stroke-width="1.5" stroke-dasharray="3 3"/>
