@@ -1,0 +1,570 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Положение Луны</title>
+<link rel="stylesheet" href="moon-style.css">
+<style>
+  /* Стили, специфичные только для этой страницы */
+  .diagram-wrap {
+    margin-bottom: 18px;
+  }
+
+  #diagram {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+
+  .field input[type="time"] {
+    color-scheme: dark;
+  }
+
+  .field-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+</style>
+</head>
+<body>
+
+<div class="card">
+  <h1><span class="moon-icon"></span> Положение Луны</h1>
+  <div class="subtitle" id="datetimeLabel">—</div>
+
+  <!-- Единая плашка координат -->
+  <div class="coords-box">
+    <span class="emoji">📍</span>
+    <div class="coords-text">
+      <span class="label">Местоположение</span>
+      <span class="values" id="coordsText">не определено</span>
+    </div>
+  </div>
+
+  <!-- Плашка фазы -->
+  <div class="phase-box">
+    <span class="phase-icon" id="phaseIcon">🌑</span>
+    <div class="phase-text">
+      <div class="name" id="phaseName">—</div>
+      <div class="detail" id="phaseDetail">—</div>
+    </div>
+  </div>
+
+  <div class="stats-grid">
+    <div class="stat-card">
+      <div class="label">Высота</div>
+      <div class="value" id="outAlt">—</div>
+    </div>
+    <div class="stat-card">
+      <div class="label">Азимут</div>
+      <div class="value" id="outAz">—</div>
+    </div>
+    <div class="stat-card moonrise">
+      <div class="label">🌙 Восход</div>
+      <div class="value" id="outRise">—</div>
+    </div>
+    <div class="stat-card moonset">
+      <div class="label">🌘 Заход</div>
+      <div class="value" id="outSet">—</div>
+    </div>
+    <div class="stat-card">
+      <div class="label">Кульминация</div>
+      <div class="value" id="outTransit">—</div>
+    </div>
+    <div class="stat-card">
+      <div class="label">Расстояние</div>
+      <div class="value" id="outDist">—</div>
+    </div>
+  </div>
+
+  <div class="diagram-wrap">
+    <svg id="diagram" viewBox="0 0 220 220"></svg>
+  </div>
+
+  <div class="actions">
+    <button class="btn-primary" id="detectBtn">📍 Местоположение</button>
+    <button class="btn-secondary" id="coordsBtn">✏️ Координаты</button>
+    <button class="btn-secondary full" id="datetimeBtn">🕒 Дата и время</button>
+  </div>
+
+  <div class="status" id="status"></div>
+
+  <div class="footer-note">
+    Приближённый алгоритм (P. Schlyter / Meeus).<br>
+    По умолчанию — координаты и время устройства.
+  </div>
+</div>
+
+<!-- Модалка ввода координат -->
+<div class="modal-overlay" id="coordsModal">
+  <div class="modal">
+    <h2>Введите координаты</h2>
+    <div class="hint">
+      Широта от −90 до 90 (отрицательная — южное полушарие).<br>
+      Долгота от −180 до 180 (отрицательная — западное полушарие).<br>
+      Разделитель дробной части — точка или запятая.
+    </div>
+    <div class="field">
+      <label for="latInput">Широта</label>
+      <input type="text" id="latInput" inputmode="decimal" placeholder="например, 59.9354">
+    </div>
+    <div class="field">
+      <label for="lonInput">Долгота</label>
+      <input type="text" id="lonInput" inputmode="decimal" placeholder="например, 30.3740">
+    </div>
+    <div class="modal-error" id="coordsError"></div>
+    <div class="modal-actions">
+      <button class="btn-secondary" id="coordsCancel">Отмена</button>
+      <button class="btn-primary" id="coordsApply">Применить</button>
+    </div>
+  </div>
+</div>
+
+<!-- Модалка выбора даты и времени -->
+<div class="modal-overlay" id="datetimeModal">
+  <div class="modal">
+    <h2>Дата и время</h2>
+    <div class="hint">
+      Локальное время в точке наблюдения и его смещение от UTC.<br>
+      Доступный диапазон дат: с 1 января 1900 по 31 декабря 2100.
+    </div>
+    <div class="field-row">
+      <div class="field">
+        <label for="dtDateInput">Дата</label>
+        <input type="date" id="dtDateInput" min="1900-01-01" max="2100-12-31">
+      </div>
+      <div class="field">
+        <label for="dtTimeInput">Время</label>
+        <input type="time" id="dtTimeInput">
+      </div>
+    </div>
+    <div class="field">
+      <label for="dtOffsetInput">Смещение от UTC, ч</label>
+      <input type="text" id="dtOffsetInput" inputmode="decimal" placeholder="например, 3">
+    </div>
+    <div class="modal-error" id="datetimeError"></div>
+    <div class="modal-actions">
+      <button class="btn-secondary" id="datetimeNow">Сейчас</button>
+      <button class="btn-secondary" id="datetimeCancel">Отмена</button>
+      <button class="btn-primary" id="datetimeApply">Применить</button>
+    </div>
+  </div>
+</div>
+
+<script src="moon-math.js"></script>
+<script>
+/* =========================================================
+   Состояние приложения
+   ========================================================= */
+
+const DEFAULT_LAT = 59.935431;
+const DEFAULT_LON = 30.373991;
+
+const state = {
+  lat: null,
+  lon: null,
+  coordsSource: null, // 'geo' | 'manual' | 'default'
+  Y: null, M: null, D: null, hh: null, mm: null,
+  offset: null
+};
+
+/* =========================================================
+   UI-утилиты
+   ========================================================= */
+
+const $ = id => document.getElementById(id);
+
+function pad2(n) { return String(n).padStart(2, '0'); }
+
+function formatDateTimeLabel() {
+  const dateStr = `${pad2(state.D)}.${pad2(state.M)}.${state.Y}`;
+  const timeStr = `${pad2(state.hh)}:${pad2(state.mm)}`;
+  const sign = state.offset >= 0 ? '+' : '−';
+  return `${dateStr}, ${timeStr} (UTC${sign}${Math.abs(state.offset)})`;
+}
+
+function formatCoord(value, pos, neg) {
+  const dir = value >= 0 ? pos : neg;
+  return `${Math.abs(value).toFixed(4)}° ${dir}`;
+}
+
+function formatUTCMinutes(mins) {
+  if (mins === null) return '—';
+  const totalMinutes = Math.round(mins + state.offset * 60);
+  const local = ((totalMinutes % 1440) + 1440) % 1440;
+  const h = Math.floor(local / 60);
+  const m = local % 60;
+  return `${pad2(h)}:${pad2(m)}`;
+}
+
+function showStatus(text, type) {
+  const el = $('status');
+  el.textContent = text;
+  el.className = 'status show ' + type;
+}
+
+function hideStatus() {
+  $('status').className = 'status';
+}
+
+/* =========================================================
+   Расчёт (использует общий алгоритм из moon-math.js)
+   ========================================================= */
+
+function jdForLocal(hh, mm) {
+  const localMs = Date.UTC(state.Y, state.M - 1, state.D, hh, mm, 0);
+  const utcMs = localMs - state.offset * 3600000;
+  const u = new Date(utcMs);
+  const JD = MoonMath.julianDay(
+    u.getUTCFullYear(), u.getUTCMonth() + 1, u.getUTCDate(),
+    u.getUTCHours(), u.getUTCMinutes(), u.getUTCSeconds()
+  );
+  const utcMinutes = u.getUTCHours() * 60 + u.getUTCMinutes() + u.getUTCSeconds() / 60;
+  return { JD, utcMinutes };
+}
+
+function moonPositionAt(hh, mm) {
+  const { JD, utcMinutes } = jdForLocal(hh, mm);
+  return MoonMath.moonPosition(state.lat, state.lon, JD, utcMinutes);
+}
+
+function calculate() {
+  const { JD, utcMinutes } = jdForLocal(state.hh, state.mm);
+  const pos = MoonMath.moonPosition(state.lat, state.lon, JD, utcMinutes);
+  const events = MoonMath.moonEvents(state.lat, state.lon, JD);
+  const phase = MoonMath.moonPhase(JD);
+  return { pos, events, phase };
+}
+
+function render() {
+  $('datetimeLabel').textContent = formatDateTimeLabel();
+
+  const latStr = formatCoord(state.lat, 'с.ш.', 'ю.ш.');
+  const lonStr = formatCoord(state.lon, 'в.д.', 'з.д.');
+  const srcTag = state.coordsSource === 'geo' ? ' (GPS)'
+    : state.coordsSource === 'manual' ? ' (вручную)'
+    : ' (по умолчанию)';
+  $('coordsText').textContent = `${latStr}, ${lonStr}${srcTag}`;
+
+  const { pos, events, phase } = calculate();
+
+  $('outAlt').textContent = pos.elevation.toFixed(1) + '°';
+  $('outAz').textContent = pos.azimuth.toFixed(1) + '°';
+  $('outDist').textContent = Math.round(pos.distance).toLocaleString('ru-RU') + ' км';
+  $('outTransit').textContent = formatUTCMinutes(events.transit);
+
+  $('phaseIcon').textContent = phase.icon;
+  $('phaseName').textContent = phase.name;
+  $('phaseDetail').textContent =
+    `Освещённость ${(phase.illumination * 100).toFixed(0)}%, возраст ${phase.age.toFixed(1)} сут`;
+
+  if (events.alwaysUp) {
+    $('outRise').textContent = '—';
+    $('outSet').textContent = '—';
+    showStatus('Луна не заходит весь день', 'polar');
+  } else if (events.alwaysDown) {
+    $('outRise').textContent = '—';
+    $('outSet').textContent = '—';
+    showStatus('Луна не восходит весь день', 'polar');
+  } else {
+    $('outRise').textContent = formatUTCMinutes(events.rise);
+    $('outSet').textContent = formatUTCMinutes(events.set);
+    hideStatus();
+  }
+
+  drawDiagram(pos.elevation, pos.azimuth);
+}
+
+/* =========================================================
+   Диаграмма положения Луны (компас)
+   ========================================================= */
+
+function elevAzToXY(elevation, azimuth, cx, cy, R) {
+  const r = R * (1 - Math.max(0, Math.min(90, Math.abs(elevation))) / 90);
+  const angleRad = (azimuth - 90) * Math.PI / 180; // 0°(С) сверху, по часовой
+  return [cx + r * Math.cos(angleRad), cy + r * Math.sin(angleRad)];
+}
+
+function buildMoonPath(cx, cy, R) {
+  const STEP_MIN = 6;
+  const points = [];
+  for (let t = 0; t <= 1440; t += STEP_MIN) {
+    const hh = Math.floor((t % 1440) / 60);
+    const mm = t % 60;
+    const p = moonPositionAt(hh, mm);
+    const [x, y] = elevAzToXY(p.elevation, p.azimuth, cx, cy, R);
+    points.push({ x, y, above: p.elevation >= 0 });
+  }
+
+  const segments = [];
+  let currentAbove = points[0].above;
+  let currentPts = [points[0]];
+  for (let i = 1; i < points.length; i++) {
+    currentPts.push(points[i]);
+    if (points[i].above !== currentAbove) {
+      segments.push({ pts: currentPts, above: currentAbove });
+      currentPts = [points[i]];
+      currentAbove = points[i].above;
+    }
+  }
+  segments.push({ pts: currentPts, above: currentAbove });
+
+  return segments.map(seg => {
+    const color = seg.above ? '#e2e8f0' : '#475569';
+    const ptsStr = seg.pts.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+    return `<polyline points="${ptsStr}" fill="none" stroke="${color}" stroke-width="1" stroke-dasharray="0.1 4" stroke-linecap="round" opacity="0.85"/>`;
+  }).join('');
+}
+
+function drawDiagram(elevation, azimuth) {
+  const svg = $('diagram');
+  const cx = 110, cy = 110, R = 90;
+  const above = elevation >= 0;
+  const [px, py] = elevAzToXY(elevation, azimuth, cx, cy, R);
+  const dotColor = above ? '#e2e8f0' : '#818cf8';
+
+  const labels = [
+    { t: 'С', x: cx, y: cy - R - 10 },
+    { t: 'В', x: cx + R + 10, y: cy + 4 },
+    { t: 'Ю', x: cx, y: cy + R + 16 },
+    { t: 'З', x: cx - R - 10, y: cy + 4 },
+  ];
+
+  let rings = '';
+  [0.33, 0.66, 1].forEach(f => {
+    rings += `<circle cx="${cx}" cy="${cy}" r="${R * f}" fill="none" stroke="rgba(255,255,255,0.1)" stroke-width="1" stroke-dasharray="4 4"/>`;
+  });
+
+  const moonPath = buildMoonPath(cx, cy, R);
+
+  svg.innerHTML = `
+    <circle cx="${cx}" cy="${cy}" r="${R}" fill="rgba(255,255,255,0.03)" stroke="rgba(255,255,255,0.12)" stroke-width="2"/>
+    ${rings}
+    <line x1="${cx - R}" y1="${cy}" x2="${cx + R}" y2="${cy}" stroke="rgba(255,255,255,0.08)" stroke-width="1"/>
+    <line x1="${cx}" y1="${cy - R}" x2="${cx}" y2="${cy + R}" stroke="rgba(255,255,255,0.08)" stroke-width="1"/>
+    ${moonPath}
+    ${labels.map(l => `<text x="${l.x}" y="${l.y}" fill="#94a3b8" font-size="13" text-anchor="middle">${l.t}</text>`).join('')}
+    <circle cx="${cx}" cy="${cy}" r="3" fill="#f1f5f9"/>
+    <line x1="${cx}" y1="${cy}" x2="${px}" y2="${py}" stroke="${dotColor}" stroke-width="1.5" stroke-dasharray="3 3"/>
+    <circle cx="${px}" cy="${py}" r="8" fill="${dotColor}" stroke="#0f172a" stroke-width="2"/>
+  `;
+}
+
+/* =========================================================
+   Дата/время устройства и координаты по умолчанию
+   ========================================================= */
+
+function setDeviceDateTime() {
+  const now = new Date();
+  state.Y = now.getFullYear();
+  state.M = now.getMonth() + 1;
+  state.D = now.getDate();
+  state.hh = now.getHours();
+  state.mm = now.getMinutes();
+  state.offset = -now.getTimezoneOffset() / 60;
+}
+
+function useDefaultCoords() {
+  state.lat = DEFAULT_LAT;
+  state.lon = DEFAULT_LON;
+  state.coordsSource = 'default';
+}
+
+/* =========================================================
+   Геолокация
+   ========================================================= */
+
+function detectLocation() {
+  const btn = $('detectBtn');
+  if (!navigator.geolocation) {
+    showStatus('Геолокация не поддерживается этим браузером. Используются координаты по умолчанию.', 'error');
+    return;
+  }
+
+  btn.disabled = true;
+  btn.innerHTML = '⏳ Определяем…';
+  showStatus('Запрашиваем доступ к геолокации…', 'loading');
+
+  navigator.geolocation.getCurrentPosition(
+    posResult => {
+      state.lat = posResult.coords.latitude;
+      state.lon = posResult.coords.longitude;
+      state.coordsSource = 'geo';
+      hideStatus();
+      btn.disabled = false;
+      btn.innerHTML = '📍 Местоположение';
+      render();
+    },
+    err => {
+      let msg = 'Не удалось получить координаты.';
+      switch (err.code) {
+        case 1: msg = 'Доступ к геолокации запрещён.'; break;
+        case 2: msg = 'Координаты недоступны (GPS/сеть).'; break;
+        case 3: msg = 'Превышено время ожидания.'; break;
+      }
+      showStatus(msg + ' Используются координаты по умолчанию.', 'error');
+      btn.disabled = false;
+      btn.innerHTML = '📍 Местоположение';
+    },
+    { enableHighAccuracy: false, timeout: 15000, maximumAge: 60000 }
+  );
+}
+
+/* =========================================================
+   Модалка координат
+   ========================================================= */
+
+function openCoordsModal() {
+  $('latInput').value = state.lat !== null ? state.lat.toFixed(4) : '';
+  $('lonInput').value = state.lon !== null ? state.lon.toFixed(4) : '';
+  $('coordsError').textContent = '';
+  $('coordsModal').classList.add('show');
+  setTimeout(() => $('latInput').focus(), 50);
+}
+
+function closeCoordsModal() {
+  $('coordsModal').classList.remove('show');
+}
+
+function parseNumber(raw) {
+  if (typeof raw !== 'string') return NaN;
+  const trimmed = raw.trim().replace(',', '.');
+  if (trimmed === '') return NaN;
+  return Number(trimmed);
+}
+
+function applyCoords() {
+  const lat = parseNumber($('latInput').value);
+  const lon = parseNumber($('lonInput').value);
+  const err = $('coordsError');
+
+  if (isNaN(lat) || isNaN(lon)) {
+    err.textContent = 'Введите числовые значения для широты и долготы.';
+    return;
+  }
+  if (lat < -90 || lat > 90) {
+    err.textContent = 'Широта должна быть в диапазоне от −90 до 90.';
+    return;
+  }
+  if (lon < -180 || lon > 180) {
+    err.textContent = 'Долгота должна быть в диапазоне от −180 до 180.';
+    return;
+  }
+
+  state.lat = lat;
+  state.lon = lon;
+  state.coordsSource = 'manual';
+  closeCoordsModal();
+  render();
+}
+
+$('coordsBtn').addEventListener('click', openCoordsModal);
+$('coordsCancel').addEventListener('click', closeCoordsModal);
+$('coordsApply').addEventListener('click', applyCoords);
+$('coordsModal').addEventListener('click', e => {
+  if (e.target === $('coordsModal')) closeCoordsModal();
+});
+['latInput', 'lonInput'].forEach(id => {
+  $(id).addEventListener('keydown', e => {
+    if (e.key === 'Enter') applyCoords();
+    if (e.key === 'Escape') closeCoordsModal();
+  });
+});
+
+/* =========================================================
+   Модалка даты и времени
+   ========================================================= */
+
+function toISODate(Y, M, D) {
+  return `${Y}-${pad2(M)}-${pad2(D)}`;
+}
+
+function openDatetimeModal() {
+  $('dtDateInput').value = toISODate(state.Y, state.M, state.D);
+  $('dtTimeInput').value = `${pad2(state.hh)}:${pad2(state.mm)}`;
+  $('dtOffsetInput').value = state.offset;
+  $('datetimeError').textContent = '';
+  $('datetimeModal').classList.add('show');
+  setTimeout(() => $('dtDateInput').focus(), 50);
+}
+
+function closeDatetimeModal() {
+  $('datetimeModal').classList.remove('show');
+}
+
+function fillDatetimeWithNow() {
+  const now = new Date();
+  $('dtDateInput').value = toISODate(now.getFullYear(), now.getMonth() + 1, now.getDate());
+  $('dtTimeInput').value = `${pad2(now.getHours())}:${pad2(now.getMinutes())}`;
+  $('dtOffsetInput').value = -now.getTimezoneOffset() / 60;
+  $('datetimeError').textContent = '';
+}
+
+function applyDatetime() {
+  const err = $('datetimeError');
+  const dateRaw = $('dtDateInput').value;
+  const timeRaw = $('dtTimeInput').value;
+  const offset = parseNumber($('dtOffsetInput').value);
+
+  if (!dateRaw) { err.textContent = 'Выберите дату.'; return; }
+  if (!timeRaw) { err.textContent = 'Укажите время.'; return; }
+  if (isNaN(offset) || offset < -12 || offset > 14) {
+    err.textContent = 'Смещение от UTC должно быть в диапазоне от −12 до 14.';
+    return;
+  }
+
+  const [Y, M, D] = dateRaw.split('-').map(Number);
+  if (Y < 1900 || Y > 2100) { err.textContent = 'Допустимый год: 1900–2100.'; return; }
+
+  const check = new Date(Y, M - 1, D);
+  if (check.getFullYear() !== Y || check.getMonth() !== M - 1 || check.getDate() !== D) {
+    err.textContent = 'Такой даты не существует.';
+    return;
+  }
+
+  const [hh, mm] = timeRaw.split(':').map(Number);
+
+  state.Y = Y; state.M = M; state.D = D;
+  state.hh = hh; state.mm = mm;
+  state.offset = offset;
+
+  closeDatetimeModal();
+  render();
+}
+
+$('datetimeBtn').addEventListener('click', openDatetimeModal);
+$('datetimeCancel').addEventListener('click', closeDatetimeModal);
+$('datetimeNow').addEventListener('click', fillDatetimeWithNow);
+$('datetimeApply').addEventListener('click', applyDatetime);
+$('datetimeModal').addEventListener('click', e => {
+  if (e.target === $('datetimeModal')) closeDatetimeModal();
+});
+['dtDateInput', 'dtTimeInput', 'dtOffsetInput'].forEach(id => {
+  $(id).addEventListener('keydown', e => {
+    if (e.key === 'Enter') applyDatetime();
+    if (e.key === 'Escape') closeDatetimeModal();
+  });
+});
+
+/* =========================================================
+   Кнопка геолокации
+   ========================================================= */
+
+$('detectBtn').addEventListener('click', detectLocation);
+
+/* =========================================================
+   Запуск: сразу считаем по времени и координатам устройства
+   ========================================================= */
+
+window.addEventListener('load', () => {
+  setDeviceDateTime();
+  useDefaultCoords();
+  render();
+  detectLocation(); // при успехе — тихо обновит координаты на реальные (GPS)
+});
+</script>
+
+</body>
+</html>
